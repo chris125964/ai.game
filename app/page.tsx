@@ -2,13 +2,21 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 
-type PublicUser = { id: string; username: string };
+type PublicUser = { id: string; username: string; isAdmin: boolean };
 type Message = {
   id: string;
   senderId: string;
   recipientId: string;
   text: string;
   createdAt: string;
+};
+type Broadcast = {
+  id: string;
+  senderId: string;
+  senderUsername: string;
+  text: string;
+  createdAt: string;
+  persistent: boolean;
 };
 
 export default function Home() {
@@ -20,9 +28,19 @@ export default function Home() {
   const [authError, setAuthError] = useState("");
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [selectedUser, setSelectedUser] = useState<PublicUser | null>(null);
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [messageText, setMessageText] = useState("");
   const [messageError, setMessageError] = useState("");
+  const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [broadcastText, setBroadcastText] = useState("");
+  const [broadcastPersistent, setBroadcastPersistent] = useState(false);
+  const [broadcastError, setBroadcastError] = useState("");
+  const [broadcastStatus, setBroadcastStatus] = useState("");
+  const [deleteUserError, setDeleteUserError] = useState("");
+  const [deleteUserStatus, setDeleteUserStatus] = useState("");
+  const [unreadBroadcasts, setUnreadBroadcasts] = useState<Broadcast[]>([]);
+  const [liveBroadcast, setLiveBroadcast] = useState<Broadcast | null>(null);
   const [socketStatus, setSocketStatus] = useState("Getrennt");
   const socketRef = useRef<WebSocket | null>(null);
   const selectedUserRef = useRef<PublicUser | null>(null);
@@ -54,6 +72,21 @@ export default function Home() {
       .then((response) => response.json())
       .then((data) => setUsers(data.users || []));
 
+    void fetch("/api/broadcasts")
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Broadcasts konnten nicht geladen werden.");
+        setUnreadBroadcasts((current) => {
+          const combined = [...current, ...data.broadcasts] as Broadcast[];
+          return combined.filter(
+            (broadcast, index) => combined.findIndex((item) => item.id === broadcast.id) === index,
+          );
+        });
+      })
+      .catch((error: unknown) => {
+        setBroadcastError(error instanceof Error ? error.message : "Broadcasts konnten nicht geladen werden.");
+      });
+
     const token = sessionStorage.getItem("chat_token");
     if (!token) return;
 
@@ -79,6 +112,52 @@ export default function Home() {
         });
       } else if (payload.type === "error") {
         setMessageError(payload.error);
+      } else if (payload.type === "broadcast") {
+        const broadcast = payload.broadcast as Broadcast;
+        if (broadcast.persistent) {
+          setUnreadBroadcasts((current) =>
+            current.some((item) => item.id === broadcast.id) ? current : [...current, broadcast],
+          );
+        } else {
+          setLiveBroadcast(broadcast);
+        }
+      } else if (payload.type === "broadcast_sent") {
+        setBroadcastStatus(`An ${payload.recipientCount} verbundene Benutzer gesendet.`);
+      } else if (payload.type === "broadcast_error") {
+        setBroadcastError(payload.error);
+      } else if (payload.type === "user_deleted" && typeof payload.userId === "string") {
+        setUsers((current) => current.filter((listedUser) => listedUser.id !== payload.userId));
+        setSelectedUserIds((current) => current.filter((id) => id !== payload.userId));
+        setUnreadBroadcasts((current) =>
+          current.filter((broadcast) => broadcast.senderId !== payload.userId),
+        );
+        if (selectedUserRef.current?.id === payload.userId) {
+          setSelectedUser(null);
+          setMessages([]);
+        }
+      } else if (payload.type === "users_deleted" && Array.isArray(payload.deletedUserIds)) {
+        const deletedIds = payload.deletedUserIds as string[];
+        setUsers((current) => current.filter((listedUser) => !deletedIds.includes(listedUser.id)));
+        setSelectedUserIds([]);
+        setDeleteUserError("");
+        setDeleteUserStatus(`${deletedIds.length} Benutzer gelöscht.`);
+        setUnreadBroadcasts((current) =>
+          current.filter((broadcast) => !deletedIds.includes(broadcast.senderId)),
+        );
+        if (selectedUserRef.current && deletedIds.includes(selectedUserRef.current.id)) {
+          setSelectedUser(null);
+          setMessages([]);
+        }
+      } else if (payload.type === "user_delete_error") {
+        setDeleteUserError(payload.error);
+        setDeleteUserStatus("");
+      } else if (payload.type === "account_deleted") {
+        sessionStorage.removeItem("chat_token");
+        setUser(null);
+        setSelectedUser(null);
+        setUsers([]);
+        setUnreadBroadcasts([]);
+        setLiveBroadcast(null);
       }
     };
 
@@ -91,6 +170,12 @@ export default function Home() {
       .then((response) => response.json())
       .then((data) => setMessages(data.messages || []));
   }, [selectedUser]);
+
+  useEffect(() => {
+    if (!liveBroadcast) return;
+    const timeout = window.setTimeout(() => setLiveBroadcast(null), 12000);
+    return () => window.clearTimeout(timeout);
+  }, [liveBroadcast]);
 
   async function submitAuth(event: FormEvent) {
     event.preventDefault();
@@ -115,6 +200,9 @@ export default function Home() {
     socketRef.current?.close();
     setUser(null);
     setSelectedUser(null);
+    setUnreadBroadcasts([]);
+    setLiveBroadcast(null);
+    setShowAdminPanel(false);
   }
 
   async function sendMessage(event: FormEvent) {
@@ -132,6 +220,63 @@ export default function Home() {
       text: messageText,
     }));
     setMessageText("");
+  }
+
+  async function sendBroadcast(event: FormEvent) {
+    event.preventDefault();
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setBroadcastError("Keine Verbindung zum Chatserver. Bitte lade die Seite neu.");
+      return;
+    }
+
+    setBroadcastError("");
+    setBroadcastStatus("");
+    socket.send(JSON.stringify({
+      type: "send_broadcast",
+      text: broadcastText,
+      persistent: broadcastPersistent,
+    }));
+    setBroadcastText("");
+  }
+
+  function deleteSelectedUsers() {
+    if (selectedUserIds.length === 0) return;
+    const names = users
+      .filter((listedUser) => selectedUserIds.includes(listedUser.id))
+      .map((listedUser) => listedUser.username);
+    if (!window.confirm(`Diese Konten und ihre Nachrichten dauerhaft löschen?\n\n${names.join("\n")}`)) {
+      return;
+    }
+
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setDeleteUserError("Keine Verbindung zum Chatserver. Bitte lade die Seite neu.");
+      return;
+    }
+    setDeleteUserError("");
+    setDeleteUserStatus("Löschen läuft …");
+    socket.send(JSON.stringify({ type: "delete_users", userIds: selectedUserIds }));
+  }
+
+  async function markBroadcastRead(broadcastId: string) {
+    try {
+      const response = await fetch("/api/broadcasts/read", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ broadcastId }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Broadcast konnte nicht als gelesen markiert werden.");
+      }
+      setUnreadBroadcasts((current) => current.filter((broadcast) => broadcast.id !== broadcastId));
+      setBroadcastError("");
+    } catch (error) {
+      setBroadcastError(
+        error instanceof Error ? error.message : "Broadcast konnte nicht als gelesen markiert werden.",
+      );
+    }
   }
 
   if (loading) {
@@ -189,6 +334,34 @@ export default function Home() {
 
   return (
     <main className="chat-layout">
+      {(unreadBroadcasts.length > 0 || liveBroadcast || (broadcastError && !showAdminPanel)) && (
+        <aside className="broadcast-notices" aria-live="polite" aria-label="Systemmeldungen">
+          {liveBroadcast && (
+            <article className="broadcast-notice">
+              <strong>Broadcast von {liveBroadcast.senderUsername}</strong>
+              <p>{liveBroadcast.text}</p>
+            </article>
+          )}
+          {unreadBroadcasts.map((broadcast) => (
+            <article className="broadcast-notice persistent" key={broadcast.id}>
+              <div>
+                <strong>Systemmeldung</strong>
+                <small>Von {broadcast.senderUsername}</small>
+              </div>
+              <p>{broadcast.text}</p>
+              <button type="button" onClick={() => void markBroadcastRead(broadcast.id)}>
+                Gelesen
+              </button>
+            </article>
+          ))}
+          {broadcastError && !showAdminPanel && (
+            <article className="broadcast-notice error" role="alert">
+              <p>{broadcastError}</p>
+              <button type="button" onClick={() => setBroadcastError("")}>Schließen</button>
+            </article>
+          )}
+        </aside>
+      )}
       <aside className="sidebar">
         <header>
           <div className="profile">
@@ -198,7 +371,18 @@ export default function Home() {
               <small>{socketStatus}</small>
             </div>
           </div>
-          <button className="logout-button" onClick={logout} type="button">Abmelden</button>
+          <div className="sidebar-actions">
+            {user.isAdmin && (
+              <button
+                className="admin-button"
+                onClick={() => setShowAdminPanel((open) => !open)}
+                type="button"
+              >
+                {showAdminPanel ? "Chat" : "Broadcast"}
+              </button>
+            )}
+            <button className="logout-button" onClick={logout} type="button">Abmelden</button>
+          </div>
         </header>
         <div className="user-list">
           <p className="section-title">Nachrichten</p>
@@ -206,7 +390,10 @@ export default function Home() {
             <button
               key={chatUser.id}
               className={`user-row ${selectedUser?.id === chatUser.id ? "active" : ""}`}
-              onClick={() => setSelectedUser(chatUser)}
+              onClick={() => {
+                setSelectedUser(chatUser);
+                setShowAdminPanel(false);
+              }}
             >
               <div className="avatar small">{chatUser.username.slice(0, 1).toUpperCase()}</div>
               <span>{chatUser.username}</span>
@@ -217,7 +404,73 @@ export default function Home() {
       </aside>
 
       <section className="conversation">
-        {selectedUser ? (
+        {showAdminPanel && user.isAdmin ? (
+          <section className="admin-panel">
+            <h2>Broadcast senden</h2>
+            <p>Die Nachricht wird an alle aktuell verbundenen Benutzer gesendet.</p>
+            <form onSubmit={sendBroadcast}>
+              <label htmlFor="broadcast-message">Nachricht</label>
+              <textarea
+                id="broadcast-message"
+                value={broadcastText}
+                onChange={(event) => setBroadcastText(event.target.value)}
+                maxLength={2000}
+                required
+              />
+              <label htmlFor="broadcast-persistence">Zustellung</label>
+              <select
+                id="broadcast-persistence"
+                value={broadcastPersistent ? "persistent" : "online"}
+                onChange={(event) => setBroadcastPersistent(event.target.value === "persistent")}
+              >
+                <option value="online">Nur an aktuell verbundene Benutzer</option>
+                <option value="persistent">Auch später angemeldeten Benutzern anzeigen</option>
+              </select>
+              {broadcastError && <p className="error">{broadcastError}</p>}
+              {broadcastStatus && <p className="success">{broadcastStatus}</p>}
+              <button className="primary" type="submit" disabled={!broadcastText.trim()}>
+                Broadcast senden
+              </button>
+            </form>
+            <section className="admin-user-management">
+              <h3>Benutzer löschen</h3>
+              <p>Konten, private Nachrichten und eigene Broadcasts werden dauerhaft gelöscht.</p>
+              <div className="delete-user-list">
+                {users.map((listedUser) => (
+                  <label className="delete-user-option" key={listedUser.id}>
+                    <input
+                      type="checkbox"
+                      checked={selectedUserIds.includes(listedUser.id)}
+                      disabled={listedUser.isAdmin}
+                      onChange={() => {
+                        setSelectedUserIds((current) =>
+                          current.includes(listedUser.id)
+                            ? current.filter((id) => id !== listedUser.id)
+                            : [...current, listedUser.id],
+                        );
+                        setDeleteUserError("");
+                        setDeleteUserStatus("");
+                      }}
+                    />
+                    <span>{listedUser.username}</span>
+                    {listedUser.isAdmin && <small>Admin-Konto geschützt</small>}
+                  </label>
+                ))}
+                {users.length === 0 && <p className="empty">Keine Benutzer zum Löschen vorhanden.</p>}
+              </div>
+              {deleteUserError && <p className="error">{deleteUserError}</p>}
+              {deleteUserStatus && <p className="success">{deleteUserStatus}</p>}
+              <button
+                className="danger-button"
+                type="button"
+                onClick={deleteSelectedUsers}
+                disabled={selectedUserIds.length === 0}
+              >
+                Ausgewählte Benutzer löschen
+              </button>
+            </section>
+          </section>
+        ) : selectedUser ? (
           <>
             <header className="conversation-header">
               <div className="avatar">{selectedUser.username.slice(0, 1).toUpperCase()}</div>

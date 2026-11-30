@@ -166,6 +166,21 @@ button, input {
   display: block;
 }
 
+.sidebar .profile {
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebar .profile > div:last-child {
+  min-width: 0;
+}
+
+.sidebar .profile strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .profile small, .conversation-header small {
   display: block;
   margin-top: 3px;
@@ -193,6 +208,189 @@ button, input {
 .logout-button:hover {
   border-color: #747cff;
   color: white;
+}
+
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.admin-button {
+  border: 1px solid #4852ad;
+  border-radius: 8px;
+  background: #202a4a;
+  color: #edf1ff;
+  padding: 8px 11px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.admin-button:hover {
+  background: #303b69;
+}
+
+.broadcast-notices {
+  position: fixed;
+  z-index: 10;
+  top: 14px;
+  right: 14px;
+  width: min(420px, calc(100vw - 28px));
+  display: grid;
+  gap: 8px;
+}
+
+.broadcast-notice {
+  padding: 14px 16px;
+  border: 1px solid #4852ad;
+  border-radius: 12px;
+  background: #1b2542;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+}
+
+.broadcast-notice strong,
+.broadcast-notice small {
+  display: block;
+}
+
+.broadcast-notice small {
+  margin-top: 3px;
+  color: #98a4c7;
+}
+
+.broadcast-notice p {
+  margin: 10px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.broadcast-notice button {
+  margin-top: 10px;
+  border: 0;
+  border-radius: 7px;
+  background: #747cff;
+  color: white;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+
+.admin-panel {
+  grid-row: 1 / -1;
+  align-self: center;
+  width: min(600px, calc(100% - 32px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  margin: 20px auto;
+  padding: 28px;
+  border: 1px solid #202a4a;
+  border-radius: 16px;
+  background: #10172b;
+}
+
+.admin-panel h2 {
+  margin: 0;
+}
+
+.admin-panel > p {
+  color: #98a4c7;
+  line-height: 1.5;
+}
+
+.admin-panel form {
+  display: grid;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.admin-panel label {
+  color: #bec7e3;
+  font-size: 14px;
+}
+
+.admin-panel textarea,
+.admin-panel select {
+  width: 100%;
+  border: 1px solid #293555;
+  border-radius: 9px;
+  background: #090e1d;
+  color: white;
+  padding: 12px 14px;
+}
+
+.admin-panel textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.admin-panel textarea:focus,
+.admin-panel select:focus {
+  outline: 1px solid #747cff;
+}
+
+.admin-user-management {
+  margin-top: 30px;
+  padding-top: 22px;
+  border-top: 1px solid #293555;
+}
+
+.admin-user-management h3 {
+  margin: 0;
+}
+
+.admin-user-management > p {
+  color: #98a4c7;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.delete-user-list {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0;
+}
+
+.admin-panel .delete-user-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #0b1020;
+  color: #edf1ff;
+}
+
+.delete-user-option input {
+  accent-color: #747cff;
+}
+
+.delete-user-option small {
+  margin-left: auto;
+  color: #7f8aac;
+  font-size: 12px;
+}
+
+.danger-button {
+  border: 1px solid #923e56;
+  border-radius: 8px;
+  background: #592437;
+  color: #fff0f3;
+  padding: 10px 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.danger-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.success {
+  margin: 4px 0;
+  color: #8be0b0;
+  font-size: 14px;
 }
 
 .section-title {
@@ -347,11 +545,22 @@ button, input {
     padding: 10px 8px;
   }
 
+  .sidebar .profile {
+    flex: none;
+  }
+
+  .sidebar-actions {
+    width: 100%;
+    flex-direction: column;
+    gap: 4px;
+  }
+
   .profile div:not(.avatar) {
     display: none;
   }
 
-  .sidebar .logout-button {
+  .sidebar .logout-button,
+  .sidebar .admin-button {
     width: 100%;
     padding: 6px 3px;
     font-size: 11px;

@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import next from "next";
 import { parse } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
-import { addMessage, getUserId } from "./lib/store";
+import { addMessage, createBroadcast, deleteUsers, getUserId } from "./lib/store";
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME || "0.0.0.0";
@@ -38,6 +38,43 @@ async function main() {
     }
   }
 
+  function broadcastToConnectedUsers(broadcast: unknown) {
+    let recipientCount = 0;
+    for (const [userId, userSockets] of sockets) {
+      const activeSockets = [...userSockets].filter((socket) => socket.readyState === WebSocket.OPEN);
+      if (activeSockets.length === 0) continue;
+      recipientCount += 1;
+      for (const socket of activeSockets) {
+        socket.send(JSON.stringify({ type: "broadcast", broadcast }));
+      }
+    }
+    return recipientCount;
+  }
+
+  function disconnectDeletedUsers(userIds: string[]) {
+    for (const userId of userIds) {
+      for (const socket of sockets.get(userId) || []) {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "account_deleted" }));
+          socket.close(4001, "Konto gelöscht");
+        }
+      }
+    }
+  }
+
+  function notifyUserDeleted(userIds: string[]) {
+    for (const [userId, userSockets] of sockets) {
+      if (userIds.includes(userId)) continue;
+      for (const socket of userSockets) {
+        if (socket.readyState === WebSocket.OPEN) {
+          for (const deletedUserId of userIds) {
+            socket.send(JSON.stringify({ type: "user_deleted", userId: deletedUserId }));
+          }
+        }
+      }
+    }
+  }
+
   const server = createServer((request, response) => {
     const parsedUrl = parse(request.url || "/", true);
     void handle(request, response, parsedUrl);
@@ -62,28 +99,64 @@ async function main() {
       webSocket.on("close", () => removeSocket(userId, webSocket));
       webSocket.send(JSON.stringify({ type: "connected", userId }));
       webSocket.on("message", (data) => {
+        let isBroadcastRequest = false;
+        let isUserDeleteRequest = false;
         try {
           const payload: unknown = JSON.parse(data.toString());
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            !("type" in payload) ||
-            payload.type !== "send_message" ||
-            !("recipientId" in payload) ||
-            typeof payload.recipientId !== "string" ||
-            !("text" in payload) ||
-            typeof payload.text !== "string"
-          ) {
+          if (typeof payload !== "object" || payload === null || !("type" in payload)) {
             throw new Error("Ungültige Nachrichtenanfrage.");
           }
+          isBroadcastRequest = payload.type === "send_broadcast";
+          isUserDeleteRequest = payload.type === "delete_users";
 
-          const message = addMessage(userId, payload.recipientId, payload.text);
-          broadcastMessage(userId, payload.recipientId, message);
+          if (
+            payload.type === "send_message" &&
+            "recipientId" in payload &&
+            typeof payload.recipientId === "string" &&
+            "text" in payload &&
+            typeof payload.text === "string"
+          ) {
+            const message = addMessage(userId, payload.recipientId, payload.text);
+            broadcastMessage(userId, payload.recipientId, message);
+            return;
+          }
+
+          if (
+            payload.type === "send_broadcast" &&
+            "text" in payload &&
+            typeof payload.text === "string" &&
+            "persistent" in payload &&
+            typeof payload.persistent === "boolean"
+          ) {
+            const broadcast = createBroadcast(userId, payload.text, payload.persistent);
+            const recipientCount = broadcastToConnectedUsers(broadcast);
+            webSocket.send(JSON.stringify({ type: "broadcast_sent", recipientCount }));
+            return;
+          }
+
+          if (
+            payload.type === "delete_users" &&
+            "userIds" in payload &&
+            Array.isArray(payload.userIds) &&
+            payload.userIds.every((targetId) => typeof targetId === "string")
+          ) {
+            const deletedUserIds = deleteUsers(userId, payload.userIds);
+            disconnectDeletedUsers(deletedUserIds);
+            notifyUserDeleted(deletedUserIds);
+            webSocket.send(JSON.stringify({ type: "users_deleted", deletedUserIds }));
+            return;
+          }
+
+          throw new Error("Ungültige Nachrichtenanfrage.");
         } catch (error) {
           if (webSocket.readyState === WebSocket.OPEN) {
             webSocket.send(
               JSON.stringify({
-                type: "error",
+                type: isBroadcastRequest
+                  ? "broadcast_error"
+                  : isUserDeleteRequest
+                    ? "user_delete_error"
+                    : "error",
                 error: error instanceof Error ? error.message : "Nachricht konnte nicht gesendet werden.",
               }),
             );

@@ -10,7 +10,9 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 
 - **Gast:** kann ein Konto erstellen oder sich anmelden.
 - **Angemeldeter Benutzer:** kann andere registrierte Benutzer auswählen, private
-  Nachrichten senden und empfangen sowie sich abmelden.
+  Nachrichten senden und empfangen, Systemmeldungen erhalten sowie sich abmelden.
+- **Admin:** hat zusätzlich eine Oberfläche, um Systemmeldungen an verbundene
+  Benutzer zu senden.
 
 ### Registrierung und Anmeldung
 
@@ -34,6 +36,30 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 5. Nachrichten enthalten Text und Sendezeit; leere Nachrichten und Nachrichten
    über 2.000 Zeichen werden abgewiesen.
 
+### Server-Broadcasts
+
+1. Ein Admin öffnet „Broadcast“ und verfasst eine Nachricht.
+2. Der Admin wählt, ob sie nur an aktuell verbundene Benutzer oder auch an
+   Benutzer gesendet werden soll, die sich später anmelden.
+3. Verbundene Benutzer sehen den Broadcast als Systemmeldung, unabhängig davon,
+   welche Unterhaltung gerade geöffnet ist.
+4. Dauerhafte Broadcasts bleiben für jeden Benutzer ungelesen, bis dieser
+   „Gelesen“ auswählt. Sie werden bei der Anmeldung bzw. beim Laden der App
+   erneut abgerufen.
+5. Ein temporärer Broadcast wird nicht gespeichert und erreicht nur zum
+   Sendezeitpunkt verbundene Benutzer.
+
+### Benutzerverwaltung durch Admins
+
+1. Ein Admin kann in der Admin-Oberfläche ein oder mehrere Benutzerkonten
+   auswählen und das Löschen bestätigen.
+2. Das eigene Konto und andere Admin-Konten sind geschützt und können über
+   diese Funktion nicht gelöscht werden.
+3. Beim Löschen werden Konto, Sitzungen, private Nachrichten und vom Benutzer
+   verfasste dauerhafte Broadcasts samt Gelesen-Status dauerhaft entfernt.
+4. Aktive Sitzungen des gelöschten Kontos werden getrennt; andere verbundene
+   Benutzer erhalten eine aktualisierte Benutzerliste.
+
 ## Funktionale Anforderungen
 
 - **FR-01 Konten:** Benutzernamen sind nach Entfernen äußerer Leerzeichen
@@ -52,6 +78,20 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
   und werden chronologisch angezeigt.
 - **FR-08 Oberfläche:** Oberfläche und Meldungen sind auf Deutsch. Die
   Chatansicht passt sich an schmale Browserfenster an.
+- **FR-09 Adminrolle:** Adminrechte werden in SQLite pro Konto gespeichert.
+  Der Server prüft die Berechtigung vor dem Versand. Das erste Admin-Konto wird
+  über `INITIAL_ADMIN_USERNAME` initialisiert.
+- **FR-10 Broadcast:** Ein Admin kann eine Text-Systemmeldung mit maximal
+  2.000 Zeichen an alle aktuell verbundenen Benutzer senden.
+- **FR-11 Zustellungsmodus:** Ein Broadcast kann temporär (nur online) oder
+  dauerhaft (auch für spätere Anmeldungen) versendet werden.
+- **FR-12 Gelesen-Status:** Dauerhafte Broadcasts werden pro Benutzer als
+  ungelesen geführt und bleiben sichtbar, bis der Benutzer sie als gelesen
+  markiert.
+- **FR-13 Benutzerlöschung:** Admins können ausgewählte Konten löschen. Der
+  Server schützt das eigene Konto sowie andere Admins und entfernt in einer
+  Transaktion alle Sitzungen, privaten Nachrichten, eigenen Broadcasts und
+  zugehörigen Lesestatus. Aktive Verbindungen werden getrennt.
 
 ## Daten und Speicherung
 
@@ -59,6 +99,9 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 - `users`: Benutzer-ID, eindeutiger Benutzername und Passwort-Hash.
 - `sessions`: Hash des Sitzungstokens und zugehörige Benutzer-ID.
 - `messages`: Nachrichten-ID, Absender, Empfänger, Text und Sendezeit.
+- `users.is_admin`: gespeicherte Adminrolle.
+- `broadcasts`: dauerhaft gespeicherte Broadcasts und Absender.
+- `broadcast_reads`: Gelesen-Status je Broadcast und Benutzer.
 - Vorhandene Daten aus `.data/chat.json` werden bei der ersten Initialisierung
   einmalig in SQLite importiert.
 - Die Datenbankdatei enthält Konten, Sitzungstoken-Hashes und Nachrichten und
@@ -77,6 +120,8 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 | `GET /api/users` | Andere Benutzer auflisten | Sitzung erforderlich |
 | `GET /api/messages?user=<id>` | Gesprächsverlauf laden | Sitzung erforderlich |
 | `POST /api/messages` | Nachricht per HTTP senden | Sitzung erforderlich |
+| `GET /api/broadcasts` | Ungelesene dauerhafte Broadcasts abrufen | Sitzung erforderlich |
+| `POST /api/broadcasts/read` | Dauerhaften Broadcast als gelesen markieren | Sitzung erforderlich |
 
 Die aktuelle Oberfläche sendet Nachrichten über WebSocket. Der HTTP-Endpunkt
 `POST /api/messages` bleibt als API-Pfad vorhanden.
@@ -85,8 +130,12 @@ Die aktuelle Oberfläche sendet Nachrichten über WebSocket. Der HTTP-Endpunkt
 
 - Pfad: `/ws`; beim Verbindungsaufbau wird ein gültiger Sitzungstoken benötigt.
 - Client-Ereignis: `{ "type": "send_message", "recipientId": "...", "text": "..." }`
+- Admin-Client-Ereignis: `{ "type": "send_broadcast", "text": "...", "persistent": true }`
 - Server-Ereignis: `{ "type": "message", "message": { ... } }`
+- Broadcast-Ereignis: `{ "type": "broadcast", "broadcast": { ... } }`
+- Versandbestätigung: `{ "type": "broadcast_sent", "recipientCount": 3 }`
 - Fehler werden als Ereignis mit `type: "error"` und einer Meldung übertragen.
+- Unberechtigte Broadcast-Versuche werden mit `type: "broadcast_error"` abgewiesen.
 - Ungültige oder nicht authentifizierte Verbindungen werden abgewiesen.
 
 ## Nicht-funktionale Anforderungen
@@ -95,6 +144,11 @@ Die aktuelle Oberfläche sendet Nachrichten über WebSocket. Der HTTP-Endpunkt
 - Passwörter werden mit bcrypt gehasht; Sitzungstoken werden in SQLite nur als
   SHA-256-Hash persistiert.
 - Datenbankabfragen verwenden parametrisierte SQL-Anweisungen.
+- Broadcast-Berechtigungen werden serverseitig kontrolliert; die Admin-Oberfläche
+  allein gilt nicht als Zugriffsschutz.
+- `INITIAL_ADMIN_USERNAME` vergibt beim Start bzw. bei Registrierung des
+  passenden Benutzers Adminrechte. Das Recht bleibt in SQLite gespeichert,
+  auch wenn die Variable danach entfernt wird.
 - Die Anwendung benötigt eine Node.js-Version mit eingebautem `node:sqlite`;
   Entwicklung und Build wurden mit Node.js 24 geprüft.
 
@@ -113,10 +167,23 @@ Die aktuelle Oberfläche sendet Nachrichten über WebSocket. Der HTTP-Endpunkt
 6. Nicht angemeldete Zugriffe auf Benutzerliste, Verlauf und WebSocket-Senden
    werden abgewiesen.
 7. TypeScript-Prüfung und Produktions-Build laufen erfolgreich.
+8. Ein Admin kann einen temporären Broadcast senden; verbundene Benutzer sehen
+   ihn als Systemmeldung, neue bzw. später angemeldete Benutzer erhalten ihn
+   nicht nachträglich.
+9. Ein dauerhafter Broadcast wird auch nach einem Serverneustart als ungelesen
+   angezeigt und verschwindet für einen Benutzer erst nach „Gelesen“.
+10. Ein Nicht-Admin kann auch über eine manipulierte WebSocket-Anfrage keinen
+    Broadcast auslösen.
+11. Ein Admin kann mehrere normale Benutzer auswählen und nach Bestätigung
+    löschen; deren Sitzungen werden ungültig und Nachrichten sowie eigene
+    Broadcasts sind entfernt.
+12. Weder der anfragende Admin noch ein anderes Admin-Konto kann über den
+    Löschablauf entfernt werden; ein Nicht-Admin kann keine Benutzer löschen.
 
 ## Abgrenzung des aktuellen MVP
 
 Nicht spezifiziert bzw. nicht Teil des aktuellen Umfangs sind Gruppen-Chats,
-Anhänge, Lesebestätigungen, Tippindikatoren, Online-Präsenz, Passwort-
-Wiederherstellung, E-Mail-Verifizierung, administrative Werkzeuge,
-Mehrserver-Betrieb und Produktions-Deployment.
+Anhänge, Lesebestätigungen für private Nachrichten, Tippindikatoren,
+Online-Präsenz, Passwort-Wiederherstellung, E-Mail-Verifizierung, eine
+Oberfläche zur Verwaltung weiterer Adminrollen, Mehrserver-Betrieb und
+Produktions-Deployment.

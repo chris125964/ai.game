@@ -18,6 +18,15 @@ export type Message = {
   createdAt: string;
 };
 
+export type Broadcast = {
+  id: string;
+  senderId: string;
+  senderUsername: string;
+  text: string;
+  createdAt: string;
+  persistent: boolean;
+};
+
 type LegacyDatabase = {
   users?: User[];
   messages?: Message[];
@@ -34,6 +43,14 @@ type StoredMessage = {
   id: string;
   sender_id: string;
   recipient_id: string;
+  text: string;
+  created_at: string;
+};
+
+type StoredBroadcast = {
+  id: string;
+  sender_id: string;
+  sender_username: string;
   text: string;
   created_at: string;
 };
@@ -107,7 +124,8 @@ function getDatabase() {
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT NOT NULL COLLATE NOCASE UNIQUE,
-      password_hash TEXT NOT NULL
+      password_hash TEXT NOT NULL,
+      is_admin INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -121,15 +139,42 @@ function getDatabase() {
       created_at TEXT NOT NULL
     );
   `);
+  const userColumns = connection.prepare("PRAGMA table_info(users)").all() as { name: string }[];
+  if (!userColumns.some((column) => column.name === "is_admin")) {
+    connection.exec("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0");
+  }
+  connection.exec(`
+    CREATE TABLE IF NOT EXISTS broadcasts (
+      id TEXT PRIMARY KEY,
+      sender_id TEXT NOT NULL REFERENCES users(id),
+      text TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS broadcast_reads (
+      broadcast_id TEXT NOT NULL REFERENCES broadcasts(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (broadcast_id, user_id)
+    );
+  `);
   migrateLegacyData(connection);
+  const initialAdminUsername = process.env.INITIAL_ADMIN_USERNAME?.trim();
+  if (initialAdminUsername) {
+    connection.prepare("UPDATE users SET is_admin = 1 WHERE username = ?").run(initialAdminUsername);
+  }
   database = connection;
   return connection;
 }
 
 export function listUsers(currentUserId: string) {
-  return getDatabase()
-    .prepare("SELECT id, username FROM users WHERE id != ? ORDER BY username")
-    .all(currentUserId) as { id: string; username: string }[];
+  const users = getDatabase()
+    .prepare("SELECT id, username, is_admin FROM users WHERE id != ? ORDER BY username")
+    .all(currentUserId) as { id: string; username: string; is_admin: number }[];
+  return users.map((user) => ({
+    id: user.id,
+    username: user.username,
+    isAdmin: user.is_admin === 1,
+  }));
 }
 
 export async function registerUser(username: string, password: string) {
@@ -157,13 +202,17 @@ export async function registerUser(username: string, password: string) {
   };
   try {
     connection
-      .prepare("INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)")
+      .prepare("INSERT INTO users (id, username, password_hash, is_admin) VALUES (?, ?, ?, 0)")
       .run(user.id, user.username, user.passwordHash);
   } catch (error) {
     if (error instanceof Error && error.message.includes("UNIQUE constraint failed: users.username")) {
       throw new Error("Dieser Benutzername ist bereits vergeben.");
     }
     throw error;
+  }
+  const initialAdminUsername = process.env.INITIAL_ADMIN_USERNAME?.trim();
+  if (initialAdminUsername && initialAdminUsername.toLowerCase() === normalizedUsername.toLowerCase()) {
+    connection.prepare("UPDATE users SET is_admin = 1 WHERE id = ?").run(user.id);
   }
   return createSession(user.id);
 }
@@ -189,9 +238,16 @@ function createSession(userId: string) {
 
 export function getPublicUser(userId: string) {
   const user = getDatabase()
-    .prepare("SELECT id, username FROM users WHERE id = ?")
-    .get(userId) as { id: string; username: string } | undefined;
-  return user || null;
+    .prepare("SELECT id, username, is_admin FROM users WHERE id = ?")
+    .get(userId) as { id: string; username: string; is_admin: number } | undefined;
+  return user ? { id: user.id, username: user.username, isAdmin: user.is_admin === 1 } : null;
+}
+
+export function isAdmin(userId: string) {
+  const user = getDatabase()
+    .prepare("SELECT is_admin FROM users WHERE id = ?")
+    .get(userId) as { is_admin: number } | undefined;
+  return user?.is_admin === 1;
 }
 
 export function getUserId(token: string | undefined) {
@@ -255,4 +311,116 @@ export function addMessage(senderId: string, recipientId: string, text: string) 
     )
     .run(message.id, message.senderId, message.recipientId, message.text, message.createdAt);
   return message;
+}
+
+export function createBroadcast(senderId: string, text: string, persistent: boolean): Broadcast {
+  if (!isAdmin(senderId)) {
+    throw new Error("Nur Admins dürfen Broadcasts senden.");
+  }
+  const normalizedText = text.trim();
+  if (!normalizedText || normalizedText.length > 2000) {
+    throw new Error("Die Broadcast-Nachricht muss zwischen 1 und 2000 Zeichen lang sein.");
+  }
+  if (typeof persistent !== "boolean") {
+    throw new Error("Der Speichermodus des Broadcasts ist ungültig.");
+  }
+
+  const sender = getPublicUser(senderId);
+  if (!sender) throw new Error("Admin-Konto wurde nicht gefunden.");
+
+  const broadcast: Broadcast = {
+    id: crypto.randomUUID(),
+    senderId,
+    senderUsername: sender.username,
+    text: normalizedText,
+    createdAt: new Date().toISOString(),
+    persistent,
+  };
+  if (persistent) {
+    getDatabase()
+      .prepare("INSERT INTO broadcasts (id, sender_id, text, created_at) VALUES (?, ?, ?, ?)")
+      .run(broadcast.id, broadcast.senderId, broadcast.text, broadcast.createdAt);
+  }
+  return broadcast;
+}
+
+export function getUnreadBroadcasts(userId: string): Broadcast[] {
+  const rows = getDatabase()
+    .prepare(`
+      SELECT b.id, b.sender_id, u.username AS sender_username, b.text, b.created_at
+      FROM broadcasts b
+      JOIN users u ON u.id = b.sender_id
+      LEFT JOIN broadcast_reads r
+        ON r.broadcast_id = b.id AND r.user_id = ?
+      WHERE r.broadcast_id IS NULL
+      ORDER BY b.created_at
+    `)
+    .all(userId) as StoredBroadcast[];
+  return rows.map((row) => ({
+    id: row.id,
+    senderId: row.sender_id,
+    senderUsername: row.sender_username,
+    text: row.text,
+    createdAt: row.created_at,
+    persistent: true,
+  }));
+}
+
+export function markBroadcastRead(userId: string, broadcastId: string) {
+  const connection = getDatabase();
+  const broadcastExists = connection
+    .prepare("SELECT 1 FROM broadcasts WHERE id = ?")
+    .get(broadcastId);
+  if (!broadcastExists) return false;
+
+  connection
+    .prepare(`
+      INSERT OR IGNORE INTO broadcast_reads (broadcast_id, user_id, read_at)
+      VALUES (?, ?, ?)
+    `)
+    .run(broadcastId, userId, new Date().toISOString());
+  return true;
+}
+
+export function deleteUsers(requesterId: string, userIds: string[]) {
+  if (!isAdmin(requesterId)) {
+    throw new Error("Nur Admins dürfen Benutzer löschen.");
+  }
+  const uniqueUserIds = [...new Set(userIds)];
+  if (uniqueUserIds.length === 0 || uniqueUserIds.some((id) => !id)) {
+    throw new Error("Wähle mindestens einen Benutzer zum Löschen aus.");
+  }
+  if (uniqueUserIds.includes(requesterId)) {
+    throw new Error("Du kannst dein eigenes Konto nicht löschen.");
+  }
+
+  const connection = getDatabase();
+  const placeholders = uniqueUserIds.map(() => "?").join(", ");
+  connection.exec("BEGIN IMMEDIATE");
+  try {
+    const targets = connection
+      .prepare(`SELECT id, is_admin FROM users WHERE id IN (${placeholders})`)
+      .all(...uniqueUserIds) as { id: string; is_admin: number }[];
+    if (targets.length !== uniqueUserIds.length) {
+      throw new Error("Mindestens ein ausgewählter Benutzer wurde nicht gefunden.");
+    }
+    if (targets.some((target) => target.is_admin === 1)) {
+      throw new Error("Admin-Konten sind vor dem Löschen geschützt.");
+    }
+
+    connection
+      .prepare(`DELETE FROM messages WHERE sender_id IN (${placeholders}) OR recipient_id IN (${placeholders})`)
+      .run(...uniqueUserIds, ...uniqueUserIds);
+    connection
+      .prepare(`DELETE FROM broadcasts WHERE sender_id IN (${placeholders})`)
+      .run(...uniqueUserIds);
+    connection
+      .prepare(`DELETE FROM users WHERE id IN (${placeholders})`)
+      .run(...uniqueUserIds);
+    connection.exec("COMMIT");
+    return uniqueUserIds;
+  } catch (error) {
+    connection.exec("ROLLBACK");
+    throw error;
+  }
 }

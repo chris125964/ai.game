@@ -24,6 +24,9 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 4. Bei ungültigen Eingaben oder falschen Zugangsdaten wird eine verständliche
    Fehlermeldung angezeigt.
 5. „Abmelden“ beendet die Sitzung und zeigt wieder die Anmeldeansicht.
+6. Sobald ein neu registriertes Konto seine erste Chat-Verbindung herstellt,
+   erscheint es ohne Neuladen in den Sidebars der bereits verbundenen Nutzer.
+   Anmeldungen bestehender Konten lösen keine neue Benutzerankündigung aus.
 
 ### Einzelchat
 
@@ -92,6 +95,10 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
   Server schützt das eigene Konto sowie andere Admins und entfernt in einer
   Transaktion alle Sitzungen, privaten Nachrichten, eigenen Broadcasts und
   zugehörigen Lesestatus. Aktive Verbindungen werden getrennt.
+- **FR-14 Live-Benutzerliste:** Die erste WebSocket-Verbindung eines neu
+  registrierten Kontos kündigt den Benutzer bei allen bereits verbundenen
+  Nutzern an. Die Sidebar wird ohne Neuladen aktualisiert; erneute Logins lösen
+  keine zweite Ankündigung aus.
 
 ## Daten und Speicherung
 
@@ -102,6 +109,8 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 - `users.is_admin`: gespeicherte Adminrolle.
 - `broadcasts`: dauerhaft gespeicherte Broadcasts und Absender.
 - `broadcast_reads`: Gelesen-Status je Broadcast und Benutzer.
+- `pending_user_announcements`: einmalige, beim ersten WebSocket-Connect
+  konsumierte Registrierungsankündigung.
 - Vorhandene Daten aus `.data/chat.json` werden bei der ersten Initialisierung
   einmalig in SQLite importiert.
 - Die Datenbankdatei enthält Konten, Sitzungstoken-Hashes und Nachrichten und
@@ -179,6 +188,9 @@ Die aktuelle Oberfläche sendet Nachrichten über WebSocket. Der HTTP-Endpunkt
     Broadcasts sind entfernt.
 12. Weder der anfragende Admin noch ein anderes Admin-Konto kann über den
     Löschablauf entfernt werden; ein Nicht-Admin kann keine Benutzer löschen.
+13. Bei einer neuen Registrierung wird der Benutzer nach seiner ersten
+    WebSocket-Verbindung sofort in den Sidebars bereits verbundener Nutzer
+    ergänzt; ein späterer Login erzeugt keinen doppelten Eintrag.
 
 ## Abgrenzung des aktuellen MVP
 

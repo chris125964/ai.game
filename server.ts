@@ -2,7 +2,14 @@ import { createServer } from "node:http";
 import next from "next";
 import { parse } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
-import { addMessage, createBroadcast, deleteUsers, getUserId } from "./lib/store";
+import {
+  addMessage,
+  consumePendingUserAnnouncement,
+  createBroadcast,
+  deleteUsers,
+  getUserId,
+  type PublicUser,
+} from "./lib/store";
 
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME || "0.0.0.0";
@@ -75,6 +82,17 @@ async function main() {
     }
   }
 
+  function announceNewUser(newUser: PublicUser) {
+    for (const [userId, userSockets] of sockets) {
+      if (userId === newUser.id) continue;
+      for (const socket of userSockets) {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "user_registered", user: newUser }));
+        }
+      }
+    }
+  }
+
   const server = createServer((request, response) => {
     const parsedUrl = parse(request.url || "/", true);
     void handle(request, response, parsedUrl);
@@ -98,6 +116,18 @@ async function main() {
       addSocket(userId, webSocket);
       webSocket.on("close", () => removeSocket(userId, webSocket));
       webSocket.send(JSON.stringify({ type: "connected", userId }));
+      try {
+        const newUser = consumePendingUserAnnouncement(userId);
+        if (newUser) announceNewUser(newUser);
+      } catch (error) {
+        console.error("Failed to announce a newly registered user.", error);
+        webSocket.send(
+          JSON.stringify({
+            type: "error",
+            error: "Der neue Benutzer konnte nicht in der Sidebar angekündigt werden.",
+          }),
+        );
+      }
       webSocket.on("message", (data) => {
         let isBroadcastRequest = false;
         let isUserDeleteRequest = false;

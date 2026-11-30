@@ -27,6 +27,12 @@ export type Broadcast = {
   persistent: boolean;
 };
 
+export type PublicUser = {
+  id: string;
+  username: string;
+  isAdmin: boolean;
+};
+
 type LegacyDatabase = {
   users?: User[];
   messages?: Message[];
@@ -156,6 +162,9 @@ function getDatabase() {
       read_at TEXT NOT NULL,
       PRIMARY KEY (broadcast_id, user_id)
     );
+    CREATE TABLE IF NOT EXISTS pending_user_announcements (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
   migrateLegacyData(connection);
   const initialAdminUsername = process.env.INITIAL_ADMIN_USERNAME?.trim();
@@ -214,7 +223,9 @@ export async function registerUser(username: string, password: string) {
   if (initialAdminUsername && initialAdminUsername.toLowerCase() === normalizedUsername.toLowerCase()) {
     connection.prepare("UPDATE users SET is_admin = 1 WHERE id = ?").run(user.id);
   }
-  return createSession(user.id);
+  const session = createSession(user.id);
+  connection.prepare("INSERT INTO pending_user_announcements (user_id) VALUES (?)").run(user.id);
+  return session;
 }
 
 export async function loginUser(username: string, password: string) {
@@ -236,11 +247,38 @@ function createSession(userId: string) {
   return { token, user: getPublicUser(userId) };
 }
 
-export function getPublicUser(userId: string) {
+export function getPublicUser(userId: string): PublicUser | null {
   const user = getDatabase()
     .prepare("SELECT id, username, is_admin FROM users WHERE id = ?")
     .get(userId) as { id: string; username: string; is_admin: number } | undefined;
   return user ? { id: user.id, username: user.username, isAdmin: user.is_admin === 1 } : null;
+}
+
+export function consumePendingUserAnnouncement(userId: string): PublicUser | null {
+  const connection = getDatabase();
+  connection.exec("BEGIN IMMEDIATE");
+  try {
+    const user = connection
+      .prepare(`
+        SELECT u.id, u.username, u.is_admin
+        FROM users u
+        JOIN pending_user_announcements p ON p.user_id = u.id
+        WHERE u.id = ?
+      `)
+      .get(userId) as { id: string; username: string; is_admin: number } | undefined;
+    if (user) {
+      connection
+        .prepare("DELETE FROM pending_user_announcements WHERE user_id = ?")
+        .run(userId);
+    }
+    connection.exec("COMMIT");
+    return user
+      ? { id: user.id, username: user.username, isAdmin: user.is_admin === 1 }
+      : null;
+  } catch (error) {
+    connection.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function isAdmin(userId: string) {

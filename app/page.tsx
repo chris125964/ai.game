@@ -158,6 +158,18 @@ export default function Home() {
         setUsers([]);
         setUnreadBroadcasts([]);
         setLiveBroadcast(null);
+      } else if (
+        payload.type === "user_registered" &&
+        typeof payload.user?.id === "string" &&
+        typeof payload.user?.username === "string" &&
+        typeof payload.user?.isAdmin === "boolean"
+      ) {
+        const newUser = payload.user as PublicUser;
+        setUsers((current) =>
+          current.some((listedUser) => listedUser.id === newUser.id)
+            ? current
+            : [...current, newUser].sort((a, b) => a.username.localeCompare(b.username)),
+        );
       }
     };
 

@@ -2,22 +2,22 @@ import { NextRequest, NextResponse } from "next/server";
 import { addMessage, getConversation, getTokenFromCookie, getUserId } from "@/lib/store";
 
 export async function GET(request: NextRequest) {
-  const userId = getUserId(getTokenFromCookie(request.headers.get("cookie")));
+  const userId = await getUserId(getTokenFromCookie(request.headers.get("cookie")));
   if (!userId) return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
 
   const otherUserId = request.nextUrl.searchParams.get("user");
   if (!otherUserId) return NextResponse.json({ error: "Empfänger fehlt." }, { status: 400 });
 
-  return NextResponse.json({ messages: getConversation(userId, otherUserId) });
+  return NextResponse.json({ messages: await getConversation(userId, otherUserId) });
 }
 
 export async function POST(request: NextRequest) {
-  const userId = getUserId(getTokenFromCookie(request.headers.get("cookie")));
+  const userId = await getUserId(getTokenFromCookie(request.headers.get("cookie")));
   if (!userId) return NextResponse.json({ error: "Nicht angemeldet." }, { status: 401 });
 
   try {
     const { recipientId, text } = await request.json();
-    const message = addMessage(userId, recipientId, text);
+    const message = await addMessage(userId, recipientId, text);
 
     return NextResponse.json({ message });
   } catch (error) {

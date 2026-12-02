@@ -1,6 +1,7 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import next from "next";
 import { parse } from "node:url";
+import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   addMessage,
@@ -12,7 +13,7 @@ import {
 } from "./lib/store";
 
 const dev = process.env.NODE_ENV !== "production";
-const hostname = process.env.HOSTNAME || "0.0.0.0";
+const hostname = "0.0.0.0";
 const port = Number(process.env.PORT || 3000);
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
@@ -98,7 +99,77 @@ async function main() {
     void handle(request, response, parsedUrl);
   });
 
-  server.on("upgrade", (request, socket, head) => {
+  async function handleMessage(userId: string, webSocket: WebSocket, data: WebSocket.RawData) {
+    let isBroadcastRequest = false;
+    let isUserDeleteRequest = false;
+    try {
+      const payload: unknown = JSON.parse(data.toString());
+      if (typeof payload !== "object" || payload === null || !("type" in payload)) {
+        throw new Error("Ungültige Nachrichtenanfrage.");
+      }
+      isBroadcastRequest = payload.type === "send_broadcast";
+      isUserDeleteRequest = payload.type === "delete_users";
+
+      if (
+        payload.type === "send_message" &&
+        "recipientId" in payload &&
+        typeof payload.recipientId === "string" &&
+        "text" in payload &&
+        typeof payload.text === "string"
+      ) {
+        const message = await addMessage(userId, payload.recipientId, payload.text);
+        broadcastMessage(userId, payload.recipientId, message);
+        return;
+      }
+
+      if (
+        payload.type === "send_broadcast" &&
+        "text" in payload &&
+        typeof payload.text === "string" &&
+        "persistent" in payload &&
+        typeof payload.persistent === "boolean"
+      ) {
+        const broadcast = await createBroadcast(userId, payload.text, payload.persistent);
+        const recipientCount = broadcastToConnectedUsers(broadcast);
+        webSocket.send(JSON.stringify({ type: "broadcast_sent", recipientCount }));
+        return;
+      }
+
+      if (
+        payload.type === "delete_users" &&
+        "userIds" in payload &&
+        Array.isArray(payload.userIds) &&
+        payload.userIds.every((targetId) => typeof targetId === "string")
+      ) {
+        const deletedUserIds = await deleteUsers(userId, payload.userIds);
+        disconnectDeletedUsers(deletedUserIds);
+        notifyUserDeleted(deletedUserIds);
+        webSocket.send(JSON.stringify({ type: "users_deleted", deletedUserIds }));
+        return;
+      }
+
+      throw new Error("Ungültige Nachrichtenanfrage.");
+    } catch (error) {
+      if (webSocket.readyState === WebSocket.OPEN) {
+        webSocket.send(
+          JSON.stringify({
+            type: isBroadcastRequest
+              ? "broadcast_error"
+              : isUserDeleteRequest
+                ? "user_delete_error"
+                : "error",
+            error: error instanceof Error ? error.message : "Nachricht konnte nicht gesendet werden.",
+          }),
+        );
+      }
+    }
+  }
+
+  async function handleUpgrade(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ) {
     const { pathname, query } = parse(request.url || "/", true);
     if (pathname !== "/ws") {
       app.getUpgradeHandler()(request, socket, head);
@@ -106,7 +177,14 @@ async function main() {
     }
 
     const token = typeof query.token === "string" ? query.token : "";
-    const userId = getUserId(token);
+    let userId: string | undefined;
+    try {
+      userId = await getUserId(token);
+    } catch (error) {
+      console.error("Failed to authenticate a WebSocket connection.", error);
+      socket.destroy();
+      return;
+    }
     if (!userId) {
       socket.destroy();
       return;
@@ -116,83 +194,31 @@ async function main() {
       addSocket(userId, webSocket);
       webSocket.on("close", () => removeSocket(userId, webSocket));
       webSocket.send(JSON.stringify({ type: "connected", userId }));
-      try {
-        const newUser = consumePendingUserAnnouncement(userId);
-        if (newUser) announceNewUser(newUser);
-      } catch (error) {
-        console.error("Failed to announce a newly registered user.", error);
-        webSocket.send(
-          JSON.stringify({
-            type: "error",
-            error: "Der neue Benutzer konnte nicht in der Sidebar angekündigt werden.",
-          }),
-        );
-      }
-      webSocket.on("message", (data) => {
-        let isBroadcastRequest = false;
-        let isUserDeleteRequest = false;
-        try {
-          const payload: unknown = JSON.parse(data.toString());
-          if (typeof payload !== "object" || payload === null || !("type" in payload)) {
-            throw new Error("Ungültige Nachrichtenanfrage.");
-          }
-          isBroadcastRequest = payload.type === "send_broadcast";
-          isUserDeleteRequest = payload.type === "delete_users";
-
-          if (
-            payload.type === "send_message" &&
-            "recipientId" in payload &&
-            typeof payload.recipientId === "string" &&
-            "text" in payload &&
-            typeof payload.text === "string"
-          ) {
-            const message = addMessage(userId, payload.recipientId, payload.text);
-            broadcastMessage(userId, payload.recipientId, message);
-            return;
-          }
-
-          if (
-            payload.type === "send_broadcast" &&
-            "text" in payload &&
-            typeof payload.text === "string" &&
-            "persistent" in payload &&
-            typeof payload.persistent === "boolean"
-          ) {
-            const broadcast = createBroadcast(userId, payload.text, payload.persistent);
-            const recipientCount = broadcastToConnectedUsers(broadcast);
-            webSocket.send(JSON.stringify({ type: "broadcast_sent", recipientCount }));
-            return;
-          }
-
-          if (
-            payload.type === "delete_users" &&
-            "userIds" in payload &&
-            Array.isArray(payload.userIds) &&
-            payload.userIds.every((targetId) => typeof targetId === "string")
-          ) {
-            const deletedUserIds = deleteUsers(userId, payload.userIds);
-            disconnectDeletedUsers(deletedUserIds);
-            notifyUserDeleted(deletedUserIds);
-            webSocket.send(JSON.stringify({ type: "users_deleted", deletedUserIds }));
-            return;
-          }
-
-          throw new Error("Ungültige Nachrichtenanfrage.");
-        } catch (error) {
+      void consumePendingUserAnnouncement(userId)
+        .then((newUser) => {
+          if (newUser) announceNewUser(newUser);
+        })
+        .catch((error: unknown) => {
+          console.error("Failed to announce a newly registered user.", error);
           if (webSocket.readyState === WebSocket.OPEN) {
             webSocket.send(
               JSON.stringify({
-                type: isBroadcastRequest
-                  ? "broadcast_error"
-                  : isUserDeleteRequest
-                    ? "user_delete_error"
-                    : "error",
-                error: error instanceof Error ? error.message : "Nachricht konnte nicht gesendet werden.",
+                type: "error",
+                error: "Der neue Benutzer konnte nicht in der Sidebar angekündigt werden.",
               }),
             );
           }
-        }
+        });
+      webSocket.on("message", (data) => {
+        void handleMessage(userId, webSocket, data);
       });
+    });
+  }
+
+  server.on("upgrade", (request, socket, head) => {
+    void handleUpgrade(request, socket, head).catch((error: unknown) => {
+      console.error("Failed to handle a WebSocket upgrade.", error);
+      socket.destroy();
     });
   });
 

@@ -81,7 +81,7 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
   und werden chronologisch angezeigt.
 - **FR-08 Oberfläche:** Oberfläche und Meldungen sind auf Deutsch. Die
   Chatansicht passt sich an schmale Browserfenster an.
-- **FR-09 Adminrolle:** Adminrechte werden in SQLite pro Konto gespeichert.
+- **FR-09 Adminrolle:** Adminrechte werden in PostgreSQL pro Konto gespeichert.
   Der Server prüft die Berechtigung vor dem Versand. Das erste Admin-Konto wird
   über `INITIAL_ADMIN_USERNAME` initialisiert.
 - **FR-10 Broadcast:** Ein Admin kann eine Text-Systemmeldung mit maximal
@@ -102,7 +102,7 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 
 ## Daten und Speicherung
 
-- SQLite-Datenbankdatei: `.data/chat.sqlite`.
+- PostgreSQL-Verbindung: Umgebungsvariable `DATABASE_URL`.
 - `users`: Benutzer-ID, eindeutiger Benutzername und Passwort-Hash.
 - `sessions`: Hash des Sitzungstokens und zugehörige Benutzer-ID.
 - `messages`: Nachrichten-ID, Absender, Empfänger, Text und Sendezeit.
@@ -111,10 +111,10 @@ aktuellen MVP-Umfang und hält fest, woran die Kernabläufe erkennbar sind.
 - `broadcast_reads`: Gelesen-Status je Broadcast und Benutzer.
 - `pending_user_announcements`: einmalige, beim ersten WebSocket-Connect
   konsumierte Registrierungsankündigung.
-- Vorhandene Daten aus `.data/chat.json` werden bei der ersten Initialisierung
-  einmalig in SQLite importiert.
-- Die Datenbankdatei enthält Konten, Sitzungstoken-Hashes und Nachrichten und
-  darf nicht in ein öffentliches Repository gelangen.
+- Vorhandene SQLite-Daten aus `.data/chat.sqlite` können mit
+  `npm run migrate:postgres` einmalig in PostgreSQL übernommen werden.
+- Zugangsdaten stehen ausschließlich in Umgebungsvariablen und dürfen nicht in
+  ein öffentliches Repository gelangen.
 
 ## Schnittstellen
 
@@ -149,17 +149,17 @@ Die aktuelle Oberfläche sendet Nachrichten über WebSocket. Der HTTP-Endpunkt
 
 ## Nicht-funktionale Anforderungen
 
-- Konten- und Nachrichtendaten bleiben in der lokalen SQLite-Datei erhalten.
-- Passwörter werden mit bcrypt gehasht; Sitzungstoken werden in SQLite nur als
+- Konten- und Nachrichtendaten bleiben in PostgreSQL erhalten.
+- Passwörter werden mit bcrypt gehasht; Sitzungstoken werden in PostgreSQL nur als
   SHA-256-Hash persistiert.
 - Datenbankabfragen verwenden parametrisierte SQL-Anweisungen.
 - Broadcast-Berechtigungen werden serverseitig kontrolliert; die Admin-Oberfläche
   allein gilt nicht als Zugriffsschutz.
 - `INITIAL_ADMIN_USERNAME` vergibt beim Start bzw. bei Registrierung des
-  passenden Benutzers Adminrechte. Das Recht bleibt in SQLite gespeichert,
+  passenden Benutzers Adminrechte. Das Recht bleibt in PostgreSQL gespeichert,
   auch wenn die Variable danach entfernt wird.
-- Die Anwendung benötigt eine Node.js-Version mit eingebautem `node:sqlite`;
-  Entwicklung und Build wurden mit Node.js 24 geprüft.
+- Die Anwendung und die SQLite-Migration benötigen Node.js 24; Entwicklung und
+  Build wurden mit Node.js 24 geprüft.
 
 ## Abnahmekriterien für den MVP
 
